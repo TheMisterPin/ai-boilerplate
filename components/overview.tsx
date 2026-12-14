@@ -265,6 +265,10 @@ export function Overview({
     total = volumes.slice(-days).reduce((a, b) => a + b, 0);
   return (
     <div className="grid gap-5">
+      <p className="text-sm text-muted-foreground">
+        Overview metrics are <strong className="font-medium text-foreground">mock demo analytics</strong> for
+        portfolio presentation — not live production telemetry.
+      </p>
       <div className="grid grid-cols-2 gap-3 sm:gap-4 min-[1150px]:grid-cols-4">
         {[
           total.toLocaleString("en-US"),
