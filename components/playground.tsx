@@ -11,6 +11,7 @@ import { Message } from "./ui/message";
 import { Bubble, BubbleContent } from "./ui/bubble";
 import {
   MessageScroller,
+  MessageScrollerProvider,
   MessageScrollerViewport,
   MessageScrollerContent,
   MessageScrollerItem,
@@ -148,25 +149,27 @@ export function Playground({
             <SlidersHorizontal />
           </button>
         </div>
-        <MessageScroller>
-          <MessageScrollerViewport>
-            <MessageScrollerContent className="p-5">
-              {messages.length === 0 && (
-                <p>{prefs.greeting || "Ask a support question."}</p>
-              )}
-              {messages.map((turn, i) => (
-                <MessageScrollerItem key={i}>
-                  <ChatTurn
-                    turn={turn}
-                    name={prefs.name}
-                    feedback={!busy || i < messages.length - 1}
-                  />
-                </MessageScrollerItem>
-              ))}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <MessageScrollerButton />
-        </MessageScroller>
+        <MessageScrollerProvider>
+          <MessageScroller>
+            <MessageScrollerViewport>
+              <MessageScrollerContent className="p-5">
+                {messages.length === 0 && (
+                  <p>{prefs.greeting || "Ask a support question."}</p>
+                )}
+                {messages.map((turn, i) => (
+                  <MessageScrollerItem key={i}>
+                    <ChatTurn
+                      turn={turn}
+                      name={prefs.name}
+                      feedback={!busy || i < messages.length - 1}
+                    />
+                  </MessageScrollerItem>
+                ))}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+        </MessageScrollerProvider>
         <div className="p-4">
           <div className="row mb-3 overflow-x-auto pb-1 sm:flex-wrap">
             {suggestions.map((q) => (

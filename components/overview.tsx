@@ -114,7 +114,7 @@ function Metric({
           {value}
         </strong>
         <ChartContainer
-          className="h-10 w-[39%] max-w-28 max-sm:hidden"
+          className="h-8 w-[36%] sm:h-10 sm:w-[39%] max-w-28 max-[365px]:hidden"
           config={{ total: { color } }}
         >
           <AreaChart
@@ -159,7 +159,7 @@ function Volume({ days }: { days: number }) {
         .slice(start, start + step)
         .reduce(
           (a, b, j) =>
-            a + Math.round(b * (0.76 + 0.115 * Math.cos((start + j) * 1.4))),
+            a + Math.round(b * (0.875 + 0.147 * Math.cos((start + j) * 1.4))),
           0,
         ),
     };
@@ -265,7 +265,7 @@ export function Overview({
     total = volumes.slice(-days).reduce((a, b) => a + b, 0);
   return (
     <div className="grid gap-5">
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 min-[1150px]:grid-cols-4">
         {[
           total.toLocaleString("en-US"),
           rate + "%",
@@ -276,13 +276,31 @@ export function Overview({
             key={i}
             index={i}
             value={v}
-            delta={["12.8%", "5.2%", "18.2%", "14.6%"][i]}
+            delta={
+              [
+                (
+                  (100 * total) /
+                    volumes
+                      .slice(-days)
+                      .reduce(
+                        (a, b, j) =>
+                          a +
+                          Math.round(b * (0.875 + 0.147 * Math.cos(j * 1.4))),
+                        0,
+                      ) -
+                  100
+                ).toFixed(1) + "%",
+                "5.2%",
+                "18.2%",
+                "14.6%",
+              ][i]
+            }
           />
         ))}
       </div>
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,2.15fr)_minmax(310px,1fr)]">
+      <div className="grid gap-5 min-[1150px]:grid-cols-[minmax(0,2.15fr)_minmax(310px,1fr)]">
         <Volume key={days} days={days} />
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+        <div className="grid gap-4 sm:grid-cols-2 min-[1150px]:grid-cols-1">
           <section className="panel flex flex-col justify-between p-5">
             <div className="between">
               <h2 className="row">
