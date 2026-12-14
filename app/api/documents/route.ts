@@ -1,16 +1,15 @@
 import { LIMITS } from "@/lib/security/limits";
 import {
   deleteDocument,
+  ensureDefaultKnowledge,
   ingestDocument,
   listDocuments,
-  seedDocuments,
 } from "@/lib/rag/store";
 import { clientKey, rateLimit } from "@/lib/security/rate-limit";
 import {
   readSessionIdFromRequest,
   sessionCookieHeader,
 } from "@/lib/session";
-import { documents as seedDocs } from "@/lib/demo";
 import { randomUUID } from "node:crypto";
 
 export const runtime = "nodejs";
@@ -26,24 +25,12 @@ function headers(setCookie: boolean, sessionId: string): HeadersInit {
   return setCookie ? { "Set-Cookie": sessionCookieHeader(sessionId) } : {};
 }
 
-/** List documents; seeds Forma demo corpus once per empty session. */
+/** List documents; always idempotently ensures the default Forma corpus. */
 export async function GET(request: Request) {
   const { sessionId, setCookie } = ensureSession(request);
-  const url = new URL(request.url);
-  if (url.searchParams.get("seed") === "1") {
-    seedDocuments(
-      sessionId,
-      seedDocs.map((d) => ({
-        id: `seed-${d.id}`,
-        name: d.name,
-        body: d.body,
-        size: d.size,
-        date: d.date,
-      })),
-    );
-  }
+  const documents = await ensureDefaultKnowledge(sessionId);
   return Response.json(
-    { documents: listDocuments(sessionId) },
+    { documents: documents.length ? documents : await listDocuments(sessionId) },
     { headers: headers(setCookie, sessionId) },
   );
 }
@@ -51,7 +38,7 @@ export async function GET(request: Request) {
 /** Upload / reprocess a document (multipart). */
 export async function POST(request: Request) {
   const { sessionId, setCookie } = ensureSession(request);
-  const limited = rateLimit(`docs:${clientKey(request, sessionId)}`, 30);
+  const limited = await rateLimit(`docs:${clientKey(request, sessionId)}`, 30);
   if (!limited.ok) {
     return Response.json(
       { error: { code: "rate_limited", message: "Too many uploads." } },
@@ -59,29 +46,38 @@ export async function POST(request: Request) {
     );
   }
 
+  // Ensure seeds exist so uploaded docs don't collide with empty-session UX.
+  await ensureDefaultKnowledge(sessionId);
+
   const contentType = request.headers.get("content-type") || "";
   if (!contentType.includes("multipart/form-data")) {
     return Response.json(
-      { error: { code: "invalid_request", message: "Expected multipart form data." } },
+      {
+        error: {
+          code: "invalid_request",
+          message: "Expected multipart form data.",
+        },
+      },
       { status: 400, headers: headers(setCookie, sessionId) },
     );
   }
 
   const form = await request.formData();
   const file = form.get("file");
-  const id = String(form.get("id") || "") || undefined;
+  const rawId = String(form.get("id") || "").trim();
+  const id = rawId || undefined;
   if (!(file instanceof File)) {
     return Response.json(
       { error: { code: "invalid_request", message: "Missing file." } },
       { status: 400, headers: headers(setCookie, sessionId) },
     );
   }
-  if (file.size > LIMITS.maxUploadBytes) {
+  if (file.size <= 0 || file.size > LIMITS.maxUploadBytes) {
     return Response.json(
       {
         error: {
           code: "invalid_request",
-          message: `File exceeds ${Math.round(LIMITS.maxUploadBytes / 1024 / 1024)} MB.`,
+          message: `Choose a non-empty file up to ${Math.round(LIMITS.maxUploadBytes / 1024 / 1024)} MB.`,
         },
       },
       { status: 400, headers: headers(setCookie, sessionId) },
@@ -90,6 +86,17 @@ export async function POST(request: Request) {
 
   try {
     const bytes = await file.arrayBuffer();
+    if (bytes.byteLength > LIMITS.maxUploadBytes) {
+      return Response.json(
+        {
+          error: {
+            code: "invalid_request",
+            message: `File exceeds ${Math.round(LIMITS.maxUploadBytes / 1024 / 1024)} MB.`,
+          },
+        },
+        { status: 400, headers: headers(setCookie, sessionId) },
+      );
+    }
     const doc = await ingestDocument(sessionId, {
       id,
       name: file.name,
@@ -123,7 +130,7 @@ export async function DELETE(request: Request) {
       { status: 400, headers: headers(setCookie, sessionId) },
     );
   }
-  const ok = deleteDocument(sessionId, id);
+  const ok = await deleteDocument(sessionId, id);
   return Response.json(
     { ok },
     { status: ok ? 200 : 404, headers: headers(setCookie, sessionId) },

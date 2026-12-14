@@ -1,64 +1,74 @@
 import "server-only";
 
+import { documents as seedDocs } from "@/lib/demo";
 import { LIMITS } from "@/lib/security/limits";
+import { Bm25Retriever } from "./bm25";
 import { chunkText } from "./chunk";
 import { extractText } from "./extract";
-import { Bm25Retriever } from "./bm25";
-import type { Retriever, StoredDocument } from "./types";
+import { getPersistence } from "./persistence";
+import type { RetrievalHit, StoredDocument } from "./types";
 
-interface SessionStore {
-  documents: Map<string, StoredDocument>;
-  retriever: Retriever;
-  updatedAt: number;
-}
+/** Idempotent Forma demo corpus seed for a visitor session. */
+export async function ensureDefaultKnowledge(
+  sessionId: string,
+): Promise<StoredDocument[]> {
+  const persistence = getPersistence();
+  const existing = await persistence.listDocuments(sessionId);
+  const seeds = seedDocs.map((d) => ({
+    id: `seed-${d.id}`,
+    name: d.name,
+    body: d.body,
+    size: d.size,
+    date: d.date,
+  }));
 
-const globalForStore = globalThis as unknown as {
-  __resolveSessionStores?: Map<string, SessionStore>;
-};
-
-const stores =
-  globalForStore.__resolveSessionStores ??
-  (globalForStore.__resolveSessionStores = new Map());
-
-function touch(sessionId: string): SessionStore {
-  prune();
-  let store = stores.get(sessionId);
-  if (!store) {
-    store = {
-      documents: new Map(),
-      retriever: new Bm25Retriever(),
-      updatedAt: Date.now(),
+  const missing = seeds.filter((s) => !existing.some((d) => d.id === s.id));
+  for (const seed of missing) {
+    const now = Date.now();
+    const doc: StoredDocument = {
+      id: seed.id,
+      name: seed.name,
+      size: seed.size,
+      date: seed.date,
+      status: "Indexed",
+      mimeType: "text/plain",
+      body: seed.body,
+      createdAt: now,
+      updatedAt: now,
     };
-    stores.set(sessionId, store);
+    const chunks = chunkText(
+      seed.id,
+      seed.name,
+      seed.body,
+      900,
+      120,
+      LIMITS.maxChunksPerDoc,
+    );
+    await persistence.upsertDocument(sessionId, doc, chunks);
   }
-  store.updatedAt = Date.now();
-  return store;
+
+  await persistence.touchSession(sessionId);
+  return persistence.listDocuments(sessionId);
 }
 
-function prune() {
-  const now = Date.now();
-  for (const [id, store] of stores) {
-    if (now - store.updatedAt > LIMITS.sessionTtlMs) stores.delete(id);
-  }
+export async function listDocuments(
+  sessionId: string,
+): Promise<StoredDocument[]> {
+  return getPersistence().listDocuments(sessionId);
 }
 
-export function listDocuments(sessionId: string): StoredDocument[] {
-  const store = touch(sessionId);
-  return [...store.documents.values()].sort((a, b) => b.createdAt - a.createdAt);
-}
-
-export function getDocument(
+export async function getDocument(
   sessionId: string,
   id: string,
-): StoredDocument | undefined {
-  return touch(sessionId).documents.get(id);
+): Promise<StoredDocument | undefined> {
+  return getPersistence().getDocument(sessionId, id);
 }
 
-export function deleteDocument(sessionId: string, id: string): boolean {
-  const store = touch(sessionId);
-  const existed = store.documents.delete(id);
-  if (existed) store.retriever.removeDocument(id);
-  return existed;
+export async function deleteDocument(
+  sessionId: string,
+  id: string,
+): Promise<boolean> {
+  return getPersistence().deleteDocument(sessionId, id);
 }
 
 export async function ingestDocument(
@@ -70,19 +80,28 @@ export async function ingestDocument(
     mimeType?: string;
   },
 ): Promise<StoredDocument> {
-  const store = touch(sessionId);
-  if (
-    !input.id &&
-    store.documents.size >= LIMITS.maxDocsPerSession
-  ) {
+  if (input.bytes.byteLength > LIMITS.maxUploadBytes) {
+    throw new Error(
+      `File exceeds ${Math.round(LIMITS.maxUploadBytes / 1024 / 1024)} MB limit.`,
+    );
+  }
+
+  const persistence = getPersistence();
+  const docs = await persistence.listDocuments(sessionId);
+  const existing = input.id
+    ? docs.find((d) => d.id === input.id)
+    : undefined;
+
+  // New documents (including attacker-supplied unknown IDs) count toward the cap.
+  if (!existing && docs.length >= LIMITS.maxDocsPerSession) {
     throw new Error(
       `Session document limit reached (${LIMITS.maxDocsPerSession}). Delete a document first.`,
     );
   }
 
-  const id = input.id ?? crypto.randomUUID();
+  // Unknown IDs still count as new documents (cannot bypass the session cap).
+  const id = existing?.id ?? input.id ?? crypto.randomUUID();
   const now = Date.now();
-  const existing = store.documents.get(id);
   const doc: StoredDocument = {
     id,
     name: input.name,
@@ -100,8 +119,7 @@ export async function ingestDocument(
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
-  store.documents.set(id, doc);
-  store.retriever.removeDocument(id);
+  await persistence.upsertDocument(sessionId, doc, []);
 
   const extracted = await extractText(input.name, input.bytes, input.mimeType);
   if (!extracted.ok) {
@@ -109,7 +127,7 @@ export async function ingestDocument(
     doc.error = extracted.error;
     doc.body = "";
     doc.updatedAt = Date.now();
-    store.documents.set(id, doc);
+    await persistence.upsertDocument(sessionId, doc, []);
     return doc;
   }
 
@@ -121,52 +139,33 @@ export async function ingestDocument(
     120,
     LIMITS.maxChunksPerDoc,
   );
-  store.retriever.index(chunks);
   doc.status = "Indexed";
   doc.body = extracted.text.slice(0, 20_000);
   doc.mimeType = extracted.mimeType;
   doc.error = undefined;
   doc.updatedAt = Date.now();
-  store.documents.set(id, doc);
+  await persistence.upsertDocument(sessionId, doc, chunks);
   return doc;
 }
 
-export function seedDocuments(
+/** @deprecated Prefer ensureDefaultKnowledge — kept for route compatibility. */
+export async function seedDocuments(
   sessionId: string,
-  seeds: { id: string; name: string; body: string; size: string; date: string }[],
+  _seeds?: { id: string; name: string; body: string; size: string; date: string }[],
 ) {
-  const store = touch(sessionId);
-  for (const seed of seeds) {
-    if (store.documents.has(seed.id)) continue;
-    const doc: StoredDocument = {
-      id: seed.id,
-      name: seed.name,
-      size: seed.size,
-      date: seed.date,
-      status: "Indexed",
-      mimeType: "text/plain",
-      body: seed.body,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    store.documents.set(seed.id, doc);
-    store.retriever.index(
-      chunkText(seed.id, seed.name, seed.body, 900, 120, LIMITS.maxChunksPerDoc),
-    );
-  }
+  void _seeds;
+  await ensureDefaultKnowledge(sessionId);
 }
 
-export function retrieve(
+export async function retrieve(
   sessionId: string,
   query: string,
   topK = LIMITS.maxRetrievalChunks,
-) {
-  return touch(sessionId).retriever.search(query, topK);
+): Promise<RetrievalHit[]> {
+  const persistence = getPersistence();
+  await persistence.touchSession(sessionId);
+  const chunks = await persistence.listChunks(sessionId);
+  const retriever = new Bm25Retriever();
+  retriever.index(chunks);
+  return retriever.search(query, topK);
 }
-
-/**
- * Limits (documented for ops):
- * - Store is in-process memory (survives warm serverless instances via globalThis).
- * - Cold starts / multi-region routing can empty the store; clients should re-seed or re-upload.
- * - TTL: SESSION_TTL_MS (default 1h).
- */

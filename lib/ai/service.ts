@@ -1,7 +1,7 @@
 import "server-only";
 
 import { AiError } from "./errors";
-import { isAllowedModel } from "./models";
+import { assertModelAllowed } from "./models";
 import { getProvider } from "./providers";
 import type {
   CompletionRequest,
@@ -10,10 +10,15 @@ import type {
 } from "./types";
 
 function assertRequest(req: CompletionRequest) {
-  if (!isAllowedModel(req.provider, req.model)) {
+  try {
+    assertModelAllowed(req.provider, req.model);
+  } catch (error) {
     throw new AiError({
       code: "invalid_request",
-      message: `Model "${req.model}" is not allowlisted for provider ${req.provider}.`,
+      message:
+        error instanceof Error
+          ? error.message
+          : `Model "${req.model}" is not allowed.`,
       provider: req.provider,
     });
   }

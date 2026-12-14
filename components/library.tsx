@@ -14,16 +14,22 @@ import {
   removeDocument,
   uploadDocument,
 } from "@/lib/client/documents";
+import { LIMITS } from "@/lib/security/limits";
 
 function Upload({ add }: { add: (file: File) => void }) {
   const [drag, set] = useState(false),
     [error, warn] = useState("");
+  const maxMb = Math.round(LIMITS.maxUploadBytes / 1024 / 1024);
   function accept(files: FileList | null) {
     warn("");
     for (const f of Array.from(files || [])) {
-      if (!/\.(pdf|txt|md)$/i.test(f.name) || !f.size || f.size > 5242880) {
+      if (
+        !/\.(pdf|txt|md)$/i.test(f.name) ||
+        !f.size ||
+        f.size > LIMITS.maxUploadBytes
+      ) {
         warn(
-          "Skipped invalid files. Choose non-empty PDF, TXT or MD files up to 5 MB.",
+          `Skipped invalid files. Choose non-empty PDF, TXT or MD files up to ${maxMb} MB.`,
         );
         continue;
       }
@@ -50,7 +56,10 @@ function Upload({ add }: { add: (file: File) => void }) {
           style={{ width: 28, height: 28 }}
         />
         Drop documents here or browse files
-        <small>PDF, TXT or MD · 5 MB max · Indexed per visitor session</small>
+        <small>
+          PDF, TXT or MD · {Math.round(LIMITS.maxUploadBytes / 1024 / 1024)} MB
+          max · Indexed per visitor session
+        </small>
         <input
           aria-label="Upload documents"
           className="absolute inset-0 cursor-pointer opacity-0"

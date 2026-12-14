@@ -71,8 +71,10 @@ describe("parseGroundedResponse", () => {
         citations: ["seed-0", "fabricated-id"],
       }),
       docs,
+      true,
     );
     expect(grounded.answer).toContain("Refunds");
     expect(grounded.citations.map((c) => c.id)).toEqual(["seed-0"]);
+    expect(grounded.grounded).toBe(true);
   });
 });

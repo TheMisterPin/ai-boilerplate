@@ -1,16 +1,18 @@
 import "server-only";
 
 import { stream as streamAi, complete as completeAi } from "@/lib/ai/service";
-import type { ChatMessage, StreamEvent } from "@/lib/ai/types";
-import { LIMITS } from "@/lib/security/limits";
+import type { ChatMessage, ProviderId, StreamEvent } from "@/lib/ai/types";
+import { LIMITS, clampMessages } from "@/lib/security/limits";
 import {
   buildKnowledgePrompt,
   parseGroundedResponse,
 } from "@/lib/rag/context";
-import { getDocument, retrieve } from "@/lib/rag/store";
+import {
+  ensureDefaultKnowledge,
+  getDocument,
+  retrieve,
+} from "@/lib/rag/store";
 import type { StoredDocument } from "@/lib/rag/types";
-import { clampMessages } from "@/lib/security/limits";
-import type { ProviderId } from "@/lib/ai/types";
 
 export interface ResolveChatOptions {
   sessionId: string;
@@ -68,22 +70,30 @@ export async function prepareResolveMessages(opts: ResolveChatOptions): Promise<
   messages: ChatMessage[];
   allowedDocs: Map<string, StoredDocument>;
   useJson: boolean;
+  hadRetrievalHits: boolean;
 }> {
+  // Ensure default Forma corpus exists before the first playground turn.
+  if (opts.knowledge !== false) {
+    await ensureDefaultKnowledge(opts.sessionId);
+  }
+
   const history = clampMessages(
     opts.messages.filter((m) => m.role === "user" || m.role === "assistant"),
   );
   const allowedDocs = new Map<string, StoredDocument>();
   let knowledgeBlock: string | undefined;
   let useJson = false;
+  let hadRetrievalHits = false;
 
   if (opts.knowledge !== false) {
-    const hits = retrieve(
+    const hits = await retrieve(
       opts.sessionId,
       lastUserText(history),
       LIMITS.maxRetrievalChunks,
     );
+    hadRetrievalHits = hits.length > 0;
     for (const hit of hits) {
-      const doc = getDocument(opts.sessionId, hit.chunk.documentId);
+      const doc = await getDocument(opts.sessionId, hit.chunk.documentId);
       if (doc) allowedDocs.set(doc.id, doc);
     }
     knowledgeBlock = buildKnowledgePrompt(hits);
@@ -98,16 +108,23 @@ export async function prepareResolveMessages(opts: ResolveChatOptions): Promise<
     })),
   ];
 
-  return { messages, allowedDocs, useJson };
+  return { messages, allowedDocs, useJson, hadRetrievalHits };
 }
 
 export async function* streamResolveChat(
   opts: ResolveChatOptions,
 ): AsyncGenerator<
   | StreamEvent
-  | { type: "meta"; citations: ResolveCitation[]; grounded: boolean }
+  | {
+      type: "meta";
+      citations: ResolveCitation[];
+      grounded: boolean;
+      structured: boolean;
+      unsupported: boolean;
+    }
 > {
-  const { messages, allowedDocs, useJson } = await prepareResolveMessages(opts);
+  const { messages, allowedDocs, useJson, hadRetrievalHits } =
+    await prepareResolveMessages(opts);
   let assembled = "";
 
   for await (const event of streamAi({
@@ -124,12 +141,17 @@ export async function* streamResolveChat(
       if (!useJson) yield event;
     } else if (event.type === "done") {
       if (useJson) {
-        const grounded = parseGroundedResponse(assembled || event.result.content, allowedDocs);
-        // Stream the final answer as a single delta for JSON mode (structured outputs aren't partial-friendly).
+        const grounded = parseGroundedResponse(
+          assembled || event.result.content,
+          allowedDocs,
+          hadRetrievalHits,
+        );
         yield { type: "delta", text: grounded.answer };
         yield {
           type: "meta",
-          grounded: true,
+          grounded: grounded.grounded,
+          structured: grounded.structured,
+          unsupported: grounded.unsupported,
           citations: grounded.citations.map((d) => ({
             id: d.id,
             name: d.name,
@@ -144,6 +166,8 @@ export async function* streamResolveChat(
         yield {
           type: "meta",
           grounded: false,
+          structured: true,
+          unsupported: false,
           citations: [],
         };
         yield event;
@@ -155,7 +179,8 @@ export async function* streamResolveChat(
 }
 
 export async function completeResolveChat(opts: ResolveChatOptions) {
-  const { messages, allowedDocs, useJson } = await prepareResolveMessages(opts);
+  const { messages, allowedDocs, useJson, hadRetrievalHits } =
+    await prepareResolveMessages(opts);
   const result = await completeAi({
     provider: opts.provider,
     model: opts.model,
@@ -166,9 +191,19 @@ export async function completeResolveChat(opts: ResolveChatOptions) {
     signal: opts.signal,
   });
   if (!useJson) {
-    return { ...result, citations: [] as ResolveCitation[] };
+    return {
+      ...result,
+      citations: [] as ResolveCitation[],
+      grounded: false,
+      structured: true,
+      unsupported: false,
+    };
   }
-  const grounded = parseGroundedResponse(result.content, allowedDocs);
+  const grounded = parseGroundedResponse(
+    result.content,
+    allowedDocs,
+    hadRetrievalHits,
+  );
   return {
     ...result,
     content: grounded.answer,
@@ -177,5 +212,8 @@ export async function completeResolveChat(opts: ResolveChatOptions) {
       name: d.name,
       body: d.body.slice(0, 4_000),
     })),
+    grounded: grounded.grounded,
+    structured: grounded.structured,
+    unsupported: grounded.unsupported,
   };
 }

@@ -45,7 +45,6 @@ export function Integrations({
 }) {
   const [draft, set] = useState<Integration>(),
     [notice, notify] = useState(""),
-    [testUrl, setUrl] = useState(""),
     [testing, setTesting] = useState(false);
 
   useEffect(() => {
@@ -95,13 +94,13 @@ export function Integrations({
       const res = await fetch("/api/webhook/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(testUrl.trim() ? { url: testUrl.trim() } : {}),
+        body: JSON.stringify({}),
       });
       const body = await res.json();
       if (!res.ok) {
         notify(body?.error?.message || "Webhook test failed.");
       } else {
-        notify("Webhook delivered successfully.");
+        notify("Webhook delivered successfully to WEBHOOK_URL.");
       }
     } catch {
       notify("Webhook test failed.");
@@ -177,20 +176,13 @@ export function Integrations({
             {draft.kind === "webhook" && (
               <>
                 <p>
-                  Set <code>WEBHOOK_URL</code> (and optional{" "}
-                  <code>WEBHOOK_SECRET</code>) for automatic playground events,
-                  or paste a one-off HTTPS URL to test delivery to n8n.
+                  Public demo mode only delivers to the server-configured{" "}
+                  <code>WEBHOOK_URL</code> (HTTPS). Visitor-supplied destinations
+                  are disabled. Optional <code>WEBHOOK_SECRET</code> signs
+                  payloads as <code>X-Resolve-Signature</code>.
                 </p>
-                <label>
-                  Test webhook URL
-                  <input
-                    value={testUrl}
-                    placeholder="https://n8n.example/webhook/..."
-                    onChange={(e) => setUrl(e.target.value)}
-                  />
-                </label>
                 <Button disabled={testing} onClick={testWebhook}>
-                  {testing ? "Sending…" : "Send test event"}
+                  {testing ? "Sending…" : "Send test event to WEBHOOK_URL"}
                 </Button>
               </>
             )}

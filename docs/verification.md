@@ -2,16 +2,25 @@
 
 ## Automated (this environment)
 
-- `pnpm test` — 13 unit tests (BM25/chunking/citations, SSRF/rate-limit/validation/error normalization, mocked OpenRouter SSE streaming)
-- `pnpm typecheck` — clean
-- `pnpm build` — Next.js production build succeeded (routes: `/api/chat`, `/api/documents`, `/api/health`, `/api/webhook/test`)
+- `pnpm test` — unit/regression tests (BM25, citations/grounding, SSRF, rate limits, paid-model gate, aggregate budget, KB seed idempotency, doc-cap bypass, mocked SSE streaming + embedded SSE errors)
+- `pnpm typecheck`
+- `pnpm build`
 
 ## Not verified live
 
-No provider API keys were present in the agent environment. Live OpenRouter / OpenAI / Groq / NVIDIA / Gemini calls and live webhook delivery were **not** exercised end-to-end. Provider HTTP behavior is covered with mocked `fetch`.
+No provider API keys or Supabase credentials were present in the agent environment.
 
-After setting `OPENROUTER_API_KEY` (or another provider key), smoke-test:
+**Not exercised end-to-end against live services:**
 
-1. Knowledge Base → confirm seed docs index
-2. Playground → ask “How long do refunds take?” with knowledge on
-3. Integrations → send webhook test (requires `WEBHOOK_URL` or pasted HTTPS URL)
+- OpenRouter / OpenAI / Groq / NVIDIA / Gemini completions
+- Supabase persistence / shared rate counters
+- Real `WEBHOOK_URL` delivery
+
+Provider HTTP and SSE error handling are covered with mocked `fetch`. Persistence and rate-limit shared paths fall back to memory when Supabase is unset.
+
+## After configuring secrets
+
+1. Set `OPENROUTER_API_KEY` (and optionally Supabase + `WEBHOOK_URL`).
+2. Open Playground first (without visiting Knowledge Base) → ask about refunds.
+3. Confirm `/api/health` shows `persistence: "supabase"` when configured.
+4. Confirm paid model selection returns a clear error unless `ALLOW_PAID_MODELS=true`.

@@ -30,8 +30,10 @@ function stableNumericId(id: string): number {
   return Math.abs(h) || 1;
 }
 
-export async function fetchDocuments(seed = false): Promise<DocumentRecord[]> {
-  const res = await fetch(`/api/documents${seed ? "?seed=1" : ""}`);
+export async function fetchDocuments(_seed = false): Promise<DocumentRecord[]> {
+  void _seed;
+  // GET /api/documents always idempotently ensures the default knowledge base.
+  const res = await fetch("/api/documents");
   if (!res.ok) throw new Error("Failed to load documents.");
   const data = (await res.json()) as { documents: ApiDocument[] };
   return data.documents.map((d) => toRecord(d));

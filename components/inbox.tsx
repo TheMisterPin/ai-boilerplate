@@ -62,6 +62,10 @@ export function Inbox({ id }: { id?: number }) {
             <Status escalated={active.escalated} />
           </div>
           <div className="stack p-5">
+            <p className="text-sm text-muted-foreground">
+              Sample inbox conversation for portfolio presentation — not a live
+              transcript.
+            </p>
             {active.history.map((text, i) => (
               <ChatTurn
                 key={i}

@@ -4,10 +4,10 @@ Interactive AI customer-support portfolio demo built with Next.js, TypeScript, T
 
 ## Features
 
-- **Live AI Playground** — streaming chat via OpenRouter / OpenAI / Groq / NVIDIA / Gemini
-- **Knowledge Base + RAG** — PDF / TXT / Markdown extraction, chunking, BM25 retrieval, grounded citations
-- **Outbound webhook** — n8n-compatible HTTPS delivery with SSRF protection
-- **Demo protections** — rate limits, allowlists, timeouts, validation (no silent mock fallback)
+- **Live AI Playground** — streaming chat; default knowledge base auto-seeds before the first turn
+- **Knowledge Base + RAG** — PDF / TXT / Markdown extraction, chunking, BM25 retrieval, multi-source citations
+- **Outbound webhook** — server-configured HTTPS destination only (n8n-compatible)
+- **Demo protections** — IP + session + daily budgets, paid-model gate, timeouts, validation (no silent mock fallback)
 
 ## Quick start
 
@@ -27,38 +27,54 @@ Open [http://localhost:3000](http://localhost:3000).
 
 Get an OpenRouter key at [https://openrouter.ai/keys](https://openrouter.ai/keys).
 
+Paid models (OpenAI / Groq / NVIDIA / Gemini) are **blocked** unless you set `ALLOW_PAID_MODELS=true` on the server.
+
+## Supabase (recommended for Vercel)
+
+Local/dev works with the in-memory fallback. For multi-instance / durable session docs + shared rate counters:
+
+1. Create a free project at [supabase.com](https://supabase.com).
+2. Open the SQL editor and run [`supabase/schema.sql`](./supabase/schema.sql).
+3. Project Settings → API: copy **Project URL** and **service_role** key.
+4. Set env vars:
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_ROLE_KEY`
+
+Without those vars the app clearly falls back to in-memory storage (documented in `/api/health` as `persistence: "memory"`).
+
 ## Scripts
 
-| Command        | Description                |
-| -------------- | -------------------------- |
-| `pnpm dev`     | Local development server   |
-| `pnpm build`   | Production build           |
-| `pnpm start`   | Run production server      |
-| `pnpm test`    | Unit tests (Vitest)        |
+| Command          | Description              |
+| ---------------- | ------------------------ |
+| `pnpm dev`       | Local development server |
+| `pnpm build`     | Production build         |
+| `pnpm start`     | Run production server    |
+| `pnpm test`      | Unit tests (Vitest)      |
 | `pnpm typecheck` | TypeScript check         |
 
 ## Environment
 
-See [`.env.example`](./.env.example). All provider keys are **server-only** (never `NEXT_PUBLIC_*`).
-
-Optional secrets for Cursor Apps / hosting: `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `WEBHOOK_URL`, `WEBHOOK_SECRET`.
+See [`.env.example`](./.env.example). All secrets are **server-only** (never `NEXT_PUBLIC_*`).
 
 ## Vercel deployment
 
 1. Import the repo in Vercel.
-2. Add the same env vars from `.env.example` in Project Settings → Environment Variables.
+2. Add env vars from `.env.example` (at minimum `OPENROUTER_API_KEY`; add Supabase for shared persistence).
 3. Deploy. Framework preset: Next.js.
 
 ### Operational limits (free demo)
 
-- Document index is stored in-memory per serverless instance + session cookie. Cold starts can empty the index; the Knowledge Base re-seeds demo docs automatically.
-- Rate limiting is best-effort per instance (no paid Redis required).
-- Overview dashboard numbers are **mock analytics** for presentation.
+- Prefer Supabase free tier for session documents, chunks, and shared rate counters with TTL expiry.
+- Memory fallback is for local/dev only — cold starts / multi-instance routing will not share state.
+- IP rate limit is independent of the session cookie; a global daily budget caps public spend.
+- Webhook delivery uses only `WEBHOOK_URL` (HTTPS); visitors cannot supply arbitrary destinations.
+- Overview metrics are **mock analytics**; Conversations inbox entries are **sample transcripts**; Slack remains **simulated**.
 
 ## Docs
 
 - [Architecture](./docs/architecture.md)
 - [Frontend audit](./docs/audit.md)
+- [Verification notes](./docs/verification.md)
 
 ## Related portfolio apps
 

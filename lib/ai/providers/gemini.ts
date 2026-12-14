@@ -171,6 +171,18 @@ export function createGeminiProvider(): AiProvider {
         let usage: UsageStats | undefined;
 
         while (true) {
+          if (req.signal?.aborted || controller.signal.aborted) {
+            try {
+              await reader.cancel("aborted");
+            } catch {
+              // ignore
+            }
+            throw new AiError({
+              code: "cancelled",
+              message: "Request was cancelled.",
+              provider: "gemini",
+            });
+          }
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -183,11 +195,19 @@ export function createGeminiProvider(): AiProvider {
             if (!data || data === "[DONE]") continue;
             try {
               const json = JSON.parse(data) as {
+                error?: { message?: string };
                 candidates?: {
                   content?: { parts?: { text?: string }[] };
                 }[];
                 usageMetadata?: unknown;
               };
+              if (json.error) {
+                throw normalizeProviderError(
+                  "gemini",
+                  500,
+                  JSON.stringify(json),
+                );
+              }
               const delta =
                 json.candidates?.[0]?.content?.parts
                   ?.map((p) => p.text ?? "")
@@ -201,8 +221,9 @@ export function createGeminiProvider(): AiProvider {
                 usage = u;
                 yield { type: "usage", usage: u };
               }
-            } catch {
-              // ignore
+            } catch (error) {
+              if (error instanceof AiError) throw error;
+              // ignore malformed SSE chunks
             }
           }
         }

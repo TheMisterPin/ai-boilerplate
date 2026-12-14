@@ -33,8 +33,14 @@ export function ChatTurn({
   feedback?: boolean;
 }) {
   const [vote, set] = useState(""),
-    [open, show] = useState(false),
+    [openDoc, showDoc] = useState<DocumentRecord | null>(null),
     align = turn.user ? "end" : "start";
+  const sources =
+    turn.sources?.length
+      ? turn.sources
+      : turn.source
+        ? [turn.source]
+        : [];
   return (
     <Message align={align}>
       <div
@@ -61,23 +67,33 @@ export function ChatTurn({
             </span>
           </BubbleContent>
         </Bubble>
-        {turn.source && (
-          <>
-            <button
-              onClick={() => show(true)}
-              className="row rounded-lg border p-3 text-left text-primary hover:bg-muted"
-            >
-              <FileText />
-              {turn.source.name}
-            </button>
-            <Modal
-              title={open ? turn.source.name : ""}
-              close={() => show(false)}
-            >
-              <p className="whitespace-pre-wrap">{turn.source.body}</p>
-            </Modal>
-          </>
+        {turn.unsupported && !turn.error && (
+          <small className="text-muted-foreground">
+            Not grounded in the knowledge base
+          </small>
         )}
+        {sources.length > 0 && (
+          <div className="flex w-full flex-col gap-2">
+            {sources.map((source) => (
+              <button
+                key={source.serverId || source.id}
+                onClick={() => showDoc(source)}
+                className="row rounded-lg border p-3 text-left text-primary hover:bg-muted"
+              >
+                <FileText />
+                {source.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <Modal
+          title={openDoc ? openDoc.name : ""}
+          close={() => showDoc(null)}
+        >
+          {openDoc && (
+            <p className="whitespace-pre-wrap">{openDoc.body}</p>
+          )}
+        </Modal>
         {!turn.user && feedback && !turn.error && (
           <div className="row">
             {[ThumbsUp, ThumbsDown].map((Icon, i) => {
@@ -113,7 +129,11 @@ export function Playground({
     [input, type] = useState(""),
     [open, show] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const draft = useRef<{ text: string; source?: Turn["source"] }>({ text: "" });
+  const draft = useRef<{
+    text: string;
+    sources?: DocumentRecord[];
+    unsupported?: boolean;
+  }>({ text: "" });
   useEffect(() => () => controller.current?.abort(), []);
   void docs;
 
@@ -132,7 +152,12 @@ export function Playground({
     const paint = () =>
       update([
         ...start,
-        { text: draft.current.text, source: draft.current.source },
+        {
+          text: draft.current.text,
+          sources: draft.current.sources,
+          source: draft.current.sources?.[0],
+          unsupported: draft.current.unsupported,
+        },
       ]);
 
     try {
@@ -141,8 +166,9 @@ export function Playground({
           draft.current.text = text;
           paint();
         },
-        onCitation: (citation) => {
-          draft.current.source = citation;
+        onCitations: (sources, meta) => {
+          draft.current.sources = sources;
+          draft.current.unsupported = meta.unsupported || !meta.grounded;
           paint();
         },
         onError: (message) => {

@@ -1,9 +1,13 @@
-import type { Turn } from "@/lib/demo";
-import type { Preferences } from "@/lib/demo";
+import type { Turn, Preferences, DocumentRecord } from "@/lib/demo";
+import { trimConversationForClient } from "@/lib/security/limits";
 
 export interface StreamChatHandlers {
   onDelta: (text: string) => void;
-  onCitation: (source: NonNullable<Turn["source"]>) => void;
+  onCitations: (sources: DocumentRecord[], meta: {
+    grounded: boolean;
+    structured: boolean;
+    unsupported: boolean;
+  }) => void;
   onError: (message: string) => void;
   onDone: () => void;
 }
@@ -15,14 +19,13 @@ export async function streamChat(
   signal: AbortSignal,
   handlers: StreamChatHandlers,
 ) {
+  const trimmedHistory = trimConversationForClient(history);
   const messages = [
-    ...history
-      .filter((t) => t.text)
-      .map((t) => ({
-        role: t.user ? ("user" as const) : ("assistant" as const),
-        content: t.text,
-      })),
-    { role: "user" as const, content: question },
+    ...trimmedHistory.map((t) => ({
+      role: t.user ? ("user" as const) : ("assistant" as const),
+      content: t.text,
+    })),
+    { role: "user" as const, content: question.slice(0, 8_000) },
   ];
 
   const res = await fetch("/api/chat", {
@@ -58,6 +61,12 @@ export async function streamChat(
   const decoder = new TextDecoder();
   let buffer = "";
   let assembled = "";
+  let doneCalled = false;
+  const finish = () => {
+    if (doneCalled) return;
+    doneCalled = true;
+    handlers.onDone();
+  };
 
   while (true) {
     const { done, value } = await reader.read();
@@ -78,34 +87,42 @@ export async function streamChat(
           type: string;
           text?: string;
           error?: { message?: string };
+          grounded?: boolean;
+          structured?: boolean;
+          unsupported?: boolean;
           citations?: { id: string; name: string; body: string }[];
         };
         if (event.type === "delta" && event.text) {
           assembled += event.text;
           handlers.onDelta(assembled);
-        } else if (event.type === "meta" && event.citations?.length) {
-          const first = event.citations[0];
-          handlers.onCitation({
-            id: hashId(first.id),
-            name: first.name,
+        } else if (event.type === "meta") {
+          const sources = (event.citations ?? []).map((c) => ({
+            id: hashId(c.id),
+            serverId: c.id,
+            name: c.name,
             size: "",
             date: "",
-            status: "Indexed",
-            body: first.body,
+            status: "Indexed" as const,
+            body: c.body,
+          }));
+          handlers.onCitations(sources, {
+            grounded: Boolean(event.grounded),
+            structured: event.structured !== false,
+            unsupported: Boolean(event.unsupported),
           });
         } else if (event.type === "error") {
           handlers.onError(
             event.error?.message || "The model request failed.",
           );
         } else if (event.type === "end" || event.type === "done") {
-          handlers.onDone();
+          finish();
         }
       } catch {
         // ignore malformed events
       }
     }
   }
-  handlers.onDone();
+  finish();
 }
 
 function hashId(id: string): number {
