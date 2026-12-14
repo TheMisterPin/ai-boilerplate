@@ -21,7 +21,8 @@ import { Button } from "./ui/button";
 import { Configuration, type Controls } from "./preferences";
 import { Modal } from "./shared";
 import { suggestions, type Turn, type DocumentRecord } from "@/lib/demo";
-import { stream, respond } from "@/lib/simulation";
+import { streamChat } from "@/lib/client/chat";
+
 export function ChatTurn({
   turn,
   name,
@@ -54,7 +55,11 @@ export function ChatTurn({
           )}
         </strong>
         <Bubble align={align} variant={turn.user ? "tinted" : "muted"}>
-          <BubbleContent>{turn.text || "Thinking…"}</BubbleContent>
+          <BubbleContent>
+            <span className={turn.error ? "text-destructive" : undefined}>
+              {turn.text || "Thinking…"}
+            </span>
+          </BubbleContent>
         </Bubble>
         {turn.source && (
           <>
@@ -69,11 +74,11 @@ export function ChatTurn({
               title={open ? turn.source.name : ""}
               close={() => show(false)}
             >
-              <p>{turn.source.body}</p>
+              <p className="whitespace-pre-wrap">{turn.source.body}</p>
             </Modal>
           </>
         )}
-        {!turn.user && feedback && (
+        {!turn.user && feedback && !turn.error && (
           <div className="row">
             {[ThumbsUp, ThumbsDown].map((Icon, i) => {
               const label = i ? "Not helpful" : "Helpful";
@@ -96,49 +101,80 @@ export function ChatTurn({
     </Message>
   );
 }
+
 export function Playground({
   docs,
   prefs,
   set,
   empty,
 }: Controls & { docs: DocumentRecord[]; empty: boolean }) {
-  const [messages, update] = useState<Turn[]>(() =>
-      empty
-        ? []
-        : [
-            {
-              user: true,
-              text: "What’s your return policy? Can I return a bag I ordered online?",
-            },
-            respond("return", prefs, docs),
-          ],
-    ),
+  const [messages, update] = useState<Turn[]>(() => (empty ? [] : [])),
     [busy, loading] = useState(false),
     [input, type] = useState(""),
     [open, show] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  const draft = useRef<{ text: string; source?: Turn["source"] }>({ text: "" });
   useEffect(() => () => controller.current?.abort(), []);
+  void docs;
+
   async function send(q: string) {
     if (!q.trim() || busy) return;
+    controller.current?.abort();
     controller.current = new AbortController();
     const signal = controller.current.signal;
-    const start = [...messages, { user: true, text: q.trim() }];
+    const prior = messages.filter((m) => !m.error);
+    const start = [...prior, { user: true, text: q.trim() }];
+    draft.current = { text: "" };
     update([...start, { text: "" }]);
     type("");
     loading(true);
-    await stream(
-      respond(q, prefs, docs),
-      (turn) => update([...start, turn]),
-      signal,
-    );
-    if (!signal.aborted) loading(false);
+
+    const paint = () =>
+      update([
+        ...start,
+        { text: draft.current.text, source: draft.current.source },
+      ]);
+
+    try {
+      await streamChat(q.trim(), prior, prefs, signal, {
+        onDelta: (text) => {
+          draft.current.text = text;
+          paint();
+        },
+        onCitation: (citation) => {
+          draft.current.source = citation;
+          paint();
+        },
+        onError: (message) => {
+          update([...start, { text: message, error: true }]);
+          loading(false);
+        },
+        onDone: () => {
+          if (!signal.aborted) loading(false);
+        },
+      });
+    } catch (error) {
+      if (signal.aborted) return;
+      update([
+        ...start,
+        {
+          text:
+            error instanceof Error
+              ? error.message
+              : "Request failed. No simulated fallback is used.",
+          error: true,
+        },
+      ]);
+      loading(false);
+    }
   }
+
   return (
     <div className="grid gap-5 xl:grid-cols-[1fr_330px]">
       <section className="panel flex h-[max(530px,calc(100dvh-190px))] flex-col">
         <div className="between border-b px-4 py-3">
           <span className="row">
-            <span className="pill text-primary">Simulation</span>
+            <span className="pill text-primary">Live</span>
             {prefs.model}
           </span>
           <button

@@ -1,0 +1,42 @@
+import "server-only";
+
+import { AiError } from "./errors";
+import { isAllowedModel } from "./models";
+import { getProvider } from "./providers";
+import type {
+  CompletionRequest,
+  CompletionResult,
+  StreamEvent,
+} from "./types";
+
+function assertRequest(req: CompletionRequest) {
+  if (!isAllowedModel(req.provider, req.model)) {
+    throw new AiError({
+      code: "invalid_request",
+      message: `Model "${req.model}" is not allowlisted for provider ${req.provider}.`,
+      provider: req.provider,
+    });
+  }
+  if (!req.messages?.length) {
+    throw new AiError({
+      code: "invalid_request",
+      message: "At least one message is required.",
+      provider: req.provider,
+    });
+  }
+}
+
+/** Provider-agnostic AI facade used by all portfolio apps. */
+export async function complete(
+  req: CompletionRequest,
+): Promise<CompletionResult> {
+  assertRequest(req);
+  return getProvider(req.provider).complete(req);
+}
+
+export async function* stream(
+  req: CompletionRequest,
+): AsyncGenerator<StreamEvent> {
+  assertRequest(req);
+  yield* getProvider(req.provider).stream({ ...req, stream: true });
+}

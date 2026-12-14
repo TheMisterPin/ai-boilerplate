@@ -11,6 +11,7 @@ import { Integrations } from "@/components/integrations";
 import { Button } from "@/components/ui/button";
 import { navigation, type Navigate, type Page } from "@/lib/config";
 import { defaults, documents, integrations } from "@/lib/demo";
+
 export default function Workspace() {
   const [page, visit] = useState<Page>("Overview"),
     [id, choose] = useState<number>(),
@@ -20,10 +21,12 @@ export default function Workspace() {
     [prefs, set] = useState(defaults),
     [items, save] = useState(integrations),
     [session, restart] = useState(0);
+
   function toggle() {
     theme(!dark);
     document.documentElement.classList.toggle("dark", !dark);
   }
+
   useEffect(() => {
     function sync() {
       const [name, index] = location.hash.slice(1).split("/");
@@ -38,11 +41,13 @@ export default function Workspace() {
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
+
   const go: Navigate = (p, i) => {
     location.hash = encodeURIComponent(p) + (i ? "/" + i : "");
     visit(p);
     choose(i);
   };
+
   return (
     <Shell
       dark={dark}
@@ -67,7 +72,7 @@ export default function Workspace() {
             New conversation
           </Button>
         ) : page === "Settings" ? (
-          <small>Changes apply instantly in this demo</small>
+          <small>Assistant settings apply to live playground requests</small>
         ) : null
       }
     >

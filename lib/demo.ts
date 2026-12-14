@@ -1,12 +1,23 @@
+import {
+  DEFAULT_PROVIDER,
+  defaultModelLabel,
+  providersForUi,
+  PROVIDER_MODELS,
+} from "@/lib/ai/models";
+
 export interface DocumentRecord {
   id: number;
+  /** Server-side document id when synced. */
+  serverId?: string;
   name: string;
   size: string;
   date: string;
   status: "Indexed" | "Processing" | "Uploading" | "Failed";
   body: string;
+  error?: string;
   file?: File;
 }
+
 export interface Conversation {
   id: number;
   name: string;
@@ -16,17 +27,26 @@ export interface Conversation {
   history: string[];
   city: string;
 }
+
 export interface Turn {
   text: string;
   user?: boolean;
   source?: DocumentRecord;
+  error?: boolean;
 }
+
+export type IntegrationKind = "provider" | "webhook" | "simulated";
+
 export interface Integration {
   name: string;
   description: string;
   connected: boolean;
   scope: string;
+  kind: IntegrationKind;
+  /** available = can be wired; configured = env present; simulated = UI-only */
+  status: "available" | "configured" | "simulated";
 }
+
 export interface Preferences {
   name: string;
   personality: string;
@@ -39,18 +59,14 @@ export interface Preferences {
   greeting: string;
   color: string;
 }
-export const providers: Record<string, string[]> = {
-  OpenAI: ["GPT-4o", "GPT-4o mini"],
-  OpenRouter: ["Claude 3.5 Sonnet", "Mistral Large"],
-  Groq: ["Llama 3.3 70B", "Gemma 2"],
-  Gemini: ["Gemini 2.5 Flash", "Gemini 2.5 Pro"],
-  NVIDIA: ["Nemotron Ultra", "Nemotron Nano"],
-};
+
+export const providers: Record<string, string[]> = providersForUi();
+
 export const defaults: Preferences = {
   name: "Nova",
   personality: "Friendly",
-  provider: "OpenAI",
-  model: "GPT-4o",
+  provider: PROVIDER_MODELS[DEFAULT_PROVIDER].label,
+  model: defaultModelLabel(DEFAULT_PROVIDER),
   prompt:
     "You are Nova, the customer support assistant for Forma. Answer clearly using our knowledge base. Never invent order details.",
   temperature: 0.4,
@@ -59,6 +75,7 @@ export const defaults: Preferences = {
   greeting: "Hi! How can I help you today?",
   color: "#245af5",
 };
+
 export const documents: DocumentRecord[] = [
   [
     "Returns & Exchanges.pdf",
@@ -92,12 +109,14 @@ export const documents: DocumentRecord[] = [
   ],
 ].map(([name, size, body], id) => ({
   id,
+  serverId: `seed-${id}`,
   name,
   size,
   body,
   date: `Nov ${29 - id}, 2026`,
-  status: "Indexed",
+  status: "Indexed" as const,
 }));
+
 export const conversations: Conversation[] = [
   {
     id: 47,
@@ -170,27 +189,81 @@ export const conversations: Conversation[] = [
     ],
   },
 ];
-export const integrations: Integration[] = Object.keys(providers)
-  .concat("n8n", "Slack", "Webhooks")
-  .map((name, i) => ({
-    name: name === "Gemini" ? "Google Gemini" : name,
-    connected: [0, 5, 6].includes(i),
+
+export const integrations: Integration[] = [
+  {
+    name: "OpenAI",
+    description: "Generate answers with GPT models via server-side API key.",
+    connected: false,
     scope: "Playground",
-    description: [
-      "Generate answers with GPT models.",
-      "Route requests across model providers.",
-      "Simulate low-latency inference.",
-      "Draft replies using Gemini models.",
-      "Explore Nemotron language models.",
-      "Automate follow-ups and routing.",
-      "Send escalations to a team channel.",
-      "Forward conversation events.",
-    ][i],
-  }));
+    kind: "provider",
+    status: "available",
+  },
+  {
+    name: "OpenRouter",
+    description: "Default multi-provider router (free models supported).",
+    connected: false,
+    scope: "Playground",
+    kind: "provider",
+    status: "available",
+  },
+  {
+    name: "Groq",
+    description: "Low-latency OpenAI-compatible inference.",
+    connected: false,
+    scope: "Playground",
+    kind: "provider",
+    status: "available",
+  },
+  {
+    name: "Google Gemini",
+    description: "Gemini models via Google Generative Language API.",
+    connected: false,
+    scope: "Playground",
+    kind: "provider",
+    status: "available",
+  },
+  {
+    name: "NVIDIA",
+    description: "NVIDIA NIM OpenAI-compatible endpoints.",
+    connected: false,
+    scope: "Playground",
+    kind: "provider",
+    status: "available",
+  },
+  {
+    name: "Outbound Webhook",
+    description:
+      "POST conversation events to n8n or any HTTPS webhook (SSRF-protected).",
+    connected: false,
+    scope: "Playground",
+    kind: "webhook",
+    status: "available",
+  },
+  {
+    name: "Slack",
+    description: "Team channel escalations — not wired in this MVP.",
+    connected: false,
+    scope: "Conversations",
+    kind: "simulated",
+    status: "simulated",
+  },
+  {
+    name: "n8n (via webhook)",
+    description: "Use the Outbound Webhook integration with an n8n webhook URL.",
+    connected: false,
+    scope: "Entire workspace",
+    kind: "simulated",
+    status: "simulated",
+  },
+];
+
+/** Mock analytics series — labeled as demo metrics in the Overview UI. */
 export const volumes = [
   235, 292, 271, 338, 388, 320, 298, 366, 424, 391, 373, 458, 515, 437, 396,
   455, 492, 456, 534, 585, 501, 469, 523, 607, 547, 488, 554, 620, 587, 675,
 ];
+
 export const suggestions = [
   "How long do refunds take?",
   "Do you ship internationally?",

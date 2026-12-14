@@ -9,16 +9,21 @@ import { UploadCloud, FileText, RefreshCw, Trash2 } from "lucide-react";
 import { Modal, Filters, Table } from "./shared";
 import { Button } from "./ui/button";
 import type { DocumentRecord as Doc } from "@/lib/demo";
-import { processDocument } from "@/lib/simulation";
+import {
+  fetchDocuments,
+  removeDocument,
+  uploadDocument,
+} from "@/lib/client/documents";
+
 function Upload({ add }: { add: (file: File) => void }) {
   const [drag, set] = useState(false),
     [error, warn] = useState("");
   function accept(files: FileList | null) {
     warn("");
     for (const f of Array.from(files || [])) {
-      if (!/\.(pdf|txt|md)$/i.test(f.name) || !f.size || f.size > 10485760) {
+      if (!/\.(pdf|txt|md)$/i.test(f.name) || !f.size || f.size > 5242880) {
         warn(
-          "Skipped invalid files. Choose non-empty PDF, TXT or MD files up to 10 MB.",
+          "Skipped invalid files. Choose non-empty PDF, TXT or MD files up to 5 MB.",
         );
         continue;
       }
@@ -45,7 +50,7 @@ function Upload({ add }: { add: (file: File) => void }) {
           style={{ width: 28, height: 28 }}
         />
         Drop documents here or browse files
-        <small>PDF, TXT or MD · 10 MB max · Local demo only</small>
+        <small>PDF, TXT or MD · 5 MB max · Indexed per visitor session</small>
         <input
           aria-label="Upload documents"
           className="absolute inset-0 cursor-pointer opacity-0"
@@ -66,6 +71,7 @@ function Upload({ add }: { add: (file: File) => void }) {
     </div>
   );
 }
+
 function Preview({ doc }: { doc: Doc }) {
   const [url, set] = useState("");
   useEffect(() => {
@@ -84,10 +90,13 @@ function Preview({ doc }: { doc: Doc }) {
     </object>
   ) : (
     <p className="whitespace-pre-wrap break-words">
-      {doc.body || "No readable text found. Please replace this document."}
+      {doc.body ||
+        doc.error ||
+        "No readable text found. Please replace this document."}
     </p>
   );
 }
+
 export function Library({
   docs,
   set,
@@ -98,20 +107,31 @@ export function Library({
   const [q, search] = useState(""),
     [status, filter] = useState("All statuses"),
     [active, select] = useState<number>(),
-    [remove, confirm] = useState(false);
+    [remove, confirm] = useState(false),
+    [busyId, setBusy] = useState<string>(),
+    [notice, notify] = useState("");
   const doc = docs.find((d) => d.id === active),
     list = docs.filter(
       (d) =>
         d.name.toLowerCase().includes(q.toLowerCase()) &&
         (status === "All statuses" || d.status === status),
     ),
-    counter = useRef(0);
-  function replace(item: Doc) {
-    set((rows) => rows.map((d) => (d.id === item.id ? item : d)));
-  }
-  function add(file: File) {
+    seeded = useRef(false);
+
+  useEffect(() => {
+    if (seeded.current) return;
+    seeded.current = true;
+    fetchDocuments(true)
+      .then((rows) => set(rows))
+      .catch((error) =>
+        notify(error instanceof Error ? error.message : "Failed to sync documents."),
+      );
+  }, [set]);
+
+  async function add(file: File) {
+    const tempId = Date.now();
     const row: Doc = {
-      id: Date.now() * 100 + counter.current++,
+      id: tempId,
       file,
       name: file.name,
       date: new Date().toLocaleDateString("en-US", {
@@ -121,16 +141,80 @@ export function Library({
       }),
       size: Math.ceil(file.size / 1024) + " KB",
       status: "Uploading",
-      body: "Local preview",
+      body: "",
     };
     filter("All statuses");
     search("");
+    notify("");
     set((rows) => [row, ...rows]);
-    processDocument(row, replace);
+    try {
+      setBusy(String(tempId));
+      const saved = await uploadDocument(file);
+      set((rows) => rows.map((d) => (d.id === tempId ? { ...saved, file } : d)));
+    } catch (error) {
+      set((rows) =>
+        rows.map((d) =>
+          d.id === tempId
+            ? {
+                ...d,
+                status: "Failed",
+                error:
+                  error instanceof Error ? error.message : "Upload failed.",
+              }
+            : d,
+        ),
+      );
+    } finally {
+      setBusy(undefined);
+    }
   }
+
+  async function reprocess(item: Doc) {
+    if (!item.file && !item.serverId) return;
+    notify("");
+    set((rows) =>
+      rows.map((d) => (d.id === item.id ? { ...d, status: "Processing" } : d)),
+    );
+    try {
+      setBusy(item.serverId || String(item.id));
+      if (item.file) {
+        const saved = await uploadDocument(item.file, item.serverId);
+        set((rows) =>
+          rows.map((d) =>
+            d.id === item.id ? { ...saved, file: item.file } : d,
+          ),
+        );
+      } else {
+        throw new Error(
+          "Original file is not available in this browser session. Re-upload to reprocess.",
+        );
+      }
+    } catch (error) {
+      set((rows) =>
+        rows.map((d) =>
+          d.id === item.id
+            ? {
+                ...d,
+                status: "Failed",
+                error:
+                  error instanceof Error ? error.message : "Reprocess failed.",
+              }
+            : d,
+        ),
+      );
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
   return (
     <div className="stack">
       <Upload add={add} />
+      {notice && (
+        <p className="text-destructive" role="alert">
+          {notice}
+        </p>
+      )}
       <Filters
         query={q}
         search={search}
@@ -185,8 +269,11 @@ export function Library({
                     <button
                       className="icon"
                       title={`Reprocess ${d.name}`}
-                      disabled={["Uploading", "Processing"].includes(d.status)}
-                      onClick={() => processDocument(d, replace)}
+                      disabled={
+                        ["Uploading", "Processing"].includes(d.status) ||
+                        busyId === (d.serverId || String(d.id))
+                      }
+                      onClick={() => reprocess(d)}
                     >
                       <RefreshCw
                         className={
@@ -214,8 +301,9 @@ export function Library({
         )}
       </section>
       <p>
-        Uploads simulate indexing. Only the sample documents supply scripted
-        answers.
+        Documents are extracted, chunked, and retrieved with local BM25 for this
+        visitor session. Cold serverless starts may require a refresh to re-seed
+        demo docs.
       </p>
       <Modal
         title={doc ? (remove ? "Delete document?" : doc.name) : ""}
@@ -225,12 +313,21 @@ export function Library({
           (remove ? (
             <>
               <p className="break-all">
-                Remove {doc.name} from this demo session?
+                Remove {doc.name} from this session’s knowledge base?
               </p>
               <Button
-                onClick={() => {
-                  set((rows) => rows.filter((d) => d.id !== active));
-                  select(undefined);
+                onClick={async () => {
+                  try {
+                    if (doc.serverId) await removeDocument(doc.serverId);
+                    set((rows) => rows.filter((d) => d.id !== active));
+                    select(undefined);
+                  } catch (error) {
+                    notify(
+                      error instanceof Error
+                        ? error.message
+                        : "Delete failed.",
+                    );
+                  }
                 }}
               >
                 Delete document
