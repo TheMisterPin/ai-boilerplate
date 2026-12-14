@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { assertSafeOutboundUrl } from "@/lib/security/ssrf";
-import { rateLimit } from "@/lib/security/rate-limit";
 import {
   resolveChatTarget,
   chatRequestSchema,
@@ -24,11 +23,12 @@ describe("SSRF protection", () => {
 });
 
 describe("rateLimit", () => {
-  it("eventually blocks a hot key", () => {
+  it("eventually blocks a hot key", async () => {
+    const { rateLimitMemory } = await import("@/lib/security/rate-limit");
     const key = `test-${Math.random()}`;
     let blocked = false;
     for (let i = 0; i < 50; i++) {
-      const result = rateLimit(key, 5, 60_000);
+      const result = rateLimitMemory(key, 5, 60_000);
       if (!result.ok) {
         blocked = true;
         break;

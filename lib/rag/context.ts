@@ -4,6 +4,12 @@ export interface GroundedAnswer {
   answer: string;
   /** Only citation IDs that exist in retrieved hits / documents. */
   citations: StoredDocument[];
+  /** True only when structured JSON parsed and at least one allowlisted citation exists. */
+  grounded: boolean;
+  /** True when the model returned parseable JSON with an answer field. */
+  structured: boolean;
+  /** True when the knowledge base could not support an answer. */
+  unsupported: boolean;
 }
 
 /**
@@ -14,6 +20,7 @@ export function buildKnowledgePrompt(hits: RetrievalHit[]): string {
   if (!hits.length) {
     return [
       "Knowledge base mode is ON, but no relevant indexed passages were found for this question.",
+      'Respond as JSON: {"answer":"...","citations":[],"unsupported":true}.',
       "Say you could not find that in the knowledge base. Do not invent policies or citations.",
     ].join(" ");
   }
@@ -28,10 +35,10 @@ export function buildKnowledgePrompt(hits: RetrievalHit[]): string {
 
   return [
     "Use ONLY the knowledge base passages below when stating product/policy facts.",
-    "If the passages are insufficient, say so clearly.",
+    "If the passages are insufficient, say so clearly and set unsupported=true with citations=[].",
     "Never invent source names or source_ids.",
     "When a passage supports your answer, include its source_id in the citations array.",
-    "Respond as JSON: {\"answer\":\"...\",\"citations\":[\"source_id\",...]}",
+    'Respond as JSON: {"answer":"...","citations":["source_id",...],"unsupported":false}',
     "",
     "PASSAGES:",
     ...blocks,
@@ -41,17 +48,25 @@ export function buildKnowledgePrompt(hits: RetrievalHit[]): string {
 export function parseGroundedResponse(
   raw: string,
   allowedDocs: Map<string, StoredDocument>,
+  hadRetrievalHits: boolean,
 ): GroundedAnswer {
   const fallback = stripJsonFence(raw).trim();
   try {
     const parsed = JSON.parse(extractJsonObject(fallback)) as {
       answer?: string;
       citations?: unknown;
+      unsupported?: unknown;
     };
-    const answer =
-      typeof parsed.answer === "string" && parsed.answer.trim()
-        ? parsed.answer.trim()
-        : fallback;
+    if (typeof parsed.answer !== "string" || !parsed.answer.trim()) {
+      return {
+        answer:
+          "The model returned an invalid structured response. Please try again.",
+        citations: [],
+        grounded: false,
+        structured: false,
+        unsupported: true,
+      };
+    }
     const ids = Array.isArray(parsed.citations) ? parsed.citations : [];
     const citations: StoredDocument[] = [];
     for (const id of ids) {
@@ -59,9 +74,26 @@ export function parseGroundedResponse(
       const doc = allowedDocs.get(id);
       if (doc && !citations.some((c) => c.id === doc.id)) citations.push(doc);
     }
-    return { answer, citations };
+    const unsupported =
+      parsed.unsupported === true ||
+      (!hadRetrievalHits && citations.length === 0);
+    return {
+      answer: parsed.answer.trim(),
+      citations,
+      grounded: citations.length > 0,
+      structured: true,
+      unsupported,
+    };
   } catch {
-    return { answer: fallback || "I could not format a grounded answer.", citations: [] };
+    return {
+      answer:
+        fallback ||
+        "The model returned an invalid structured response. Please try again.",
+      citations: [],
+      grounded: false,
+      structured: false,
+      unsupported: true,
+    };
   }
 }
 

@@ -31,8 +31,11 @@ export interface Conversation {
 export interface Turn {
   text: string;
   user?: boolean;
+  /** @deprecated Prefer `sources` — kept for sample inbox turns. */
   source?: DocumentRecord;
+  sources?: DocumentRecord[];
   error?: boolean;
+  unsupported?: boolean;
 }
 
 export type IntegrationKind = "provider" | "webhook" | "simulated";

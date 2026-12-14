@@ -55,17 +55,27 @@ function buildBody(req: CompletionRequest, stream: boolean) {
   };
   if (req.topP != null) body.top_p = req.topP;
   if (req.json) body.response_format = { type: "json_object" };
-  // stream_options is OpenAI/OpenRouter-oriented; other hosts may reject it.
   if (stream && (req.provider === "openai" || req.provider === "openrouter")) {
     body.stream_options = { include_usage: true };
   }
   return body;
 }
 
+function sseErrorMessage(json: Record<string, unknown>): string | null {
+  const err = json.error;
+  if (!err) return null;
+  if (typeof err === "string") return err;
+  if (typeof err === "object" && err && "message" in err) {
+    return String((err as { message?: unknown }).message ?? "Provider stream error");
+  }
+  return "Provider stream error";
+}
+
 async function* readSse(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   provider: ProviderId,
   model: string,
+  signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -73,6 +83,18 @@ async function* readSse(
   let usage: UsageStats | undefined;
 
   while (true) {
+    if (signal?.aborted) {
+      try {
+        await reader.cancel("aborted");
+      } catch {
+        // ignore
+      }
+      throw new AiError({
+        code: "cancelled",
+        message: "Request was cancelled.",
+        provider,
+      });
+    }
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -83,36 +105,37 @@ async function* readSse(
       if (!trimmed.startsWith("data:")) continue;
       const data = trimmed.slice(5).trim();
       if (!data || data === "[DONE]") continue;
+      let json: Record<string, unknown>;
       try {
-        const json = JSON.parse(data) as {
-          choices?: { delta?: { content?: string }; finish_reason?: string }[];
-          usage?: unknown;
-          model?: string;
-        };
-        const delta = json.choices?.[0]?.delta?.content;
-        if (delta) {
-          content += delta;
-          yield { type: "delta", text: delta };
-        }
-        const chunkUsage = usageFrom(json.usage);
-        if (chunkUsage) {
-          usage = chunkUsage;
-          yield { type: "usage", usage: chunkUsage };
-        }
-        if (json.model) model = json.model;
+        json = JSON.parse(data) as Record<string, unknown>;
       } catch {
-        // ignore malformed SSE chunks
+        continue;
       }
+      const embedded = sseErrorMessage(json);
+      if (embedded) {
+        throw normalizeProviderError(provider, 500, JSON.stringify(json));
+      }
+      const choices = json.choices as
+        | { delta?: { content?: string }; finish_reason?: string }[]
+        | undefined;
+      const delta = choices?.[0]?.delta?.content;
+      if (delta) {
+        content += delta;
+        yield { type: "delta", text: delta };
+      }
+      const chunkUsage = usageFrom(json.usage);
+      if (chunkUsage) {
+        usage = chunkUsage;
+        yield { type: "usage", usage: chunkUsage };
+      }
+      if (typeof json.model === "string") model = json.model;
     }
   }
 
-  const result: CompletionResult = {
-    content,
-    model,
-    provider,
-    usage,
+  yield {
+    type: "done",
+    result: { content, model, provider, usage } satisfies CompletionResult,
   };
-  yield { type: "done", result };
 }
 
 export function createOpenAiCompatibleProvider(
@@ -120,10 +143,13 @@ export function createOpenAiCompatibleProvider(
 ): AiProvider {
   const endpoint = ENDPOINTS[id];
 
-  async function request(
+  async function openRequest(
     req: CompletionRequest,
     stream: boolean,
-  ): Promise<Response> {
+  ): Promise<{
+    res: Response;
+    cleanup: () => void;
+  }> {
     const apiKey = getProviderApiKey(id);
     if (!apiKey) {
       throw new AiError({
@@ -141,6 +167,11 @@ export function createOpenAiCompatibleProvider(
     const onAbort = () => controller.abort();
     req.signal?.addEventListener("abort", onAbort);
 
+    const cleanup = () => {
+      clearTimeout(timeout);
+      req.signal?.removeEventListener("abort", onAbort);
+    };
+
     try {
       const res = await fetch(`${endpoint.baseUrl}/chat/completions`, {
         method: "POST",
@@ -154,43 +185,56 @@ export function createOpenAiCompatibleProvider(
       });
       if (!res.ok) {
         const body = await res.text();
+        cleanup();
         throw normalizeProviderError(id, res.status, body);
       }
-      return res;
-    } finally {
-      clearTimeout(timeout);
-      req.signal?.removeEventListener("abort", onAbort);
+      return { res, cleanup };
+    } catch (error) {
+      cleanup();
+      throw error;
     }
   }
 
   return {
     id,
     async complete(req) {
-      const res = await request(req, false);
-      const json = (await res.json()) as {
-        choices?: { message?: { content?: string }; finish_reason?: string }[];
-        usage?: unknown;
-        model?: string;
-      };
-      const content = json.choices?.[0]?.message?.content ?? "";
-      return {
-        content,
-        model: json.model ?? req.model,
-        provider: id,
-        usage: usageFrom(json.usage),
-        finishReason: json.choices?.[0]?.finish_reason,
-      };
+      const { res, cleanup } = await openRequest(req, false);
+      try {
+        const json = (await res.json()) as {
+          choices?: { message?: { content?: string }; finish_reason?: string }[];
+          usage?: unknown;
+          model?: string;
+          error?: unknown;
+        };
+        if (json.error) {
+          throw normalizeProviderError(id, 500, JSON.stringify(json));
+        }
+        const content = json.choices?.[0]?.message?.content ?? "";
+        return {
+          content,
+          model: json.model ?? req.model,
+          provider: id,
+          usage: usageFrom(json.usage),
+          finishReason: json.choices?.[0]?.finish_reason,
+        };
+      } finally {
+        cleanup();
+      }
     },
     async *stream(req): AsyncGenerator<StreamEvent> {
-      const res = await request(req, true);
-      if (!res.body) {
-        throw new AiError({
-          code: "provider_error",
-          message: "Provider returned an empty stream body.",
-          provider: id,
-        });
+      const { res, cleanup } = await openRequest(req, true);
+      try {
+        if (!res.body) {
+          throw new AiError({
+            code: "provider_error",
+            message: "Provider returned an empty stream body.",
+            provider: id,
+          });
+        }
+        yield* readSse(res.body.getReader(), id, req.model, req.signal ?? undefined);
+      } finally {
+        cleanup();
       }
-      yield* readSse(res.body.getReader(), id, req.model);
     },
   };
 }

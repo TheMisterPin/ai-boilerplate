@@ -1,10 +1,7 @@
 import { toPublicError } from "@/lib/ai/errors";
 import { streamResolveChat } from "@/lib/resolve/chat";
 import { deliverWebhook, getWebhookStatus } from "@/lib/integrations/webhook";
-import {
-  clientKey,
-  rateLimit,
-} from "@/lib/security/rate-limit";
+import { enforceChatRateLimits } from "@/lib/security/rate-limit";
 import {
   chatRequestSchema,
   resolveChatTarget,
@@ -13,28 +10,29 @@ import {
   readSessionIdFromRequest,
   sessionCookieHeader,
 } from "@/lib/session";
+import { waitUntil } from "@vercel/functions";
 import { randomUUID } from "node:crypto";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
-  const sessionId = readSessionIdFromRequest(request) ?? randomUUID();
-  const setCookie = !readSessionIdFromRequest(request);
+  const existing = readSessionIdFromRequest(request);
+  const sessionId = existing ?? randomUUID();
+  const setCookie = !existing;
 
-  const limited = rateLimit(clientKey(request, sessionId));
+  const limited = await enforceChatRateLimits(request, sessionId);
   if (!limited.ok) {
     return Response.json(
+      { error: limited.error },
       {
-        error: {
-          code: "rate_limited",
-          message: "Too many requests. Please wait a moment and try again.",
-          retryable: true,
-        },
-      },
-      {
-        status: 429,
-        headers: rateHeaders(limited.resetAt, limited.remaining, setCookie, sessionId),
+        status: limited.status,
+        headers: rateHeaders(
+          limited.resetAt,
+          limited.remaining,
+          setCookie,
+          sessionId,
+        ),
       },
     );
   }
@@ -62,7 +60,10 @@ export async function POST(request: Request) {
     );
   }
 
-  let target: { provider: ReturnType<typeof resolveChatTarget>["provider"]; model: string };
+  let target: {
+    provider: ReturnType<typeof resolveChatTarget>["provider"];
+    model: string;
+  };
   try {
     target = resolveChatTarget(parsed.data);
   } catch (error) {
@@ -70,7 +71,8 @@ export async function POST(request: Request) {
       {
         error: {
           code: "invalid_request",
-          message: error instanceof Error ? error.message : "Invalid provider/model.",
+          message:
+            error instanceof Error ? error.message : "Invalid provider/model.",
         },
       },
       { status: 400, headers: cookieHeader(setCookie, sessionId) },
@@ -101,13 +103,12 @@ export async function POST(request: Request) {
           send(event);
         }
 
-        // Optional outbound webhook after a successful turn (n8n-compatible).
         const webhook = getWebhookStatus();
         if (webhook.status === "configured") {
           const lastUser = [...parsed.data.messages]
             .reverse()
             .find((m) => m.role === "user");
-          void deliverWebhook({
+          const delivery = deliverWebhook({
             event: "playground.message",
             timestamp: new Date().toISOString(),
             data: {
@@ -117,6 +118,14 @@ export async function POST(request: Request) {
               userMessagePreview: lastUser?.content.slice(0, 200) ?? "",
             },
           });
+          // Prefer Vercel waitUntil when available; still await so delivery finishes
+          // before the function freezes on platforms without an extension.
+          try {
+            waitUntil(delivery);
+          } catch {
+            // ignore if waitUntil is unavailable outside Vercel
+          }
+          await delivery;
         }
         send({ type: "end" });
       } catch (error) {
@@ -134,7 +143,12 @@ export async function POST(request: Request) {
       Connection: "keep-alive",
       ...Object.fromEntries(
         Object.entries(
-          rateHeaders(limited.resetAt, limited.remaining, setCookie, sessionId),
+          rateHeaders(
+            limited.resetAt,
+            limited.remaining,
+            setCookie,
+            sessionId,
+          ),
         ),
       ),
     },

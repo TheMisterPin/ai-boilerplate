@@ -9,7 +9,7 @@ components/*          Resolve UI (preserved visual design)
 app/api/*             Next.js route handlers (credentials stay server-side)
 lib/resolve/*         Resolve-specific chat orchestration + citations
 lib/ai/*              Provider-agnostic completions/streaming
-lib/rag/*             Extract → chunk → retrieve (BM25) abstraction
+lib/rag/*             Extract → chunk → retrieve (BM25) + persistence adapters
 lib/integrations/*    Webhook delivery + status
 lib/security/*        Validation, rate limits, SSRF checks
 ```
@@ -19,49 +19,65 @@ lib/security/*        Validation, rate limits, SSRF checks
 | Provider   | Adapter              | Notes                                      |
 | ---------- | -------------------- | ------------------------------------------ |
 | OpenRouter | OpenAI-compatible    | **Default** — free model allowlist         |
-| OpenAI     | OpenAI-compatible    | GPT-4o / mini                              |
-| Groq       | OpenAI-compatible    | Llama models                               |
-| NVIDIA NIM | OpenAI-compatible    | integrate.api.nvidia.com                   |
-| Gemini     | Dedicated REST       | `generativelanguage.googleapis.com`        |
+| OpenAI     | OpenAI-compatible    | Paid — blocked unless `ALLOW_PAID_MODELS` |
+| Groq       | OpenAI-compatible    | Paid — blocked unless enabled              |
+| NVIDIA NIM | OpenAI-compatible    | Paid — blocked unless enabled              |
+| Gemini     | Dedicated REST       | Paid — blocked unless enabled              |
 
 Defaults (verified against OpenRouter live catalog on 2026-12-14):
 
 - Provider: `openrouter`
-- Model: `google/gemma-4-31b-it:free` (supports `response_format`, tools, streaming)
+- Model: `google/gemma-4-31b-it:free`
 
-Allowlists live in `lib/ai/models.ts`. Unknown provider/model pairs are rejected.
+Allowlists live in `lib/ai/models.ts`. Unknown or unpaid (when disabled) models are rejected server-side.
 
 ## Knowledge / RAG
 
-1. Upload hits `POST /api/documents` (multipart).
-2. Text extraction for PDF / TXT / Markdown (`lib/rag/extract.ts`).
-3. Chunking (`lib/rag/chunk.ts`) → BM25 index (`lib/rag/bm25.ts`).
-4. Chat retrieval injects passages; model returns JSON `{ answer, citations }`.
-5. Citations are filtered to retrieved document IDs only — never fabricated.
+1. `ensureDefaultKnowledge(sessionId)` runs before the first playground turn and on document routes (idempotent Forma seed corpus).
+2. Upload hits `POST /api/documents` (multipart). Unknown document IDs still count toward the per-session cap.
+3. Text extraction for PDF / TXT / Markdown → chunking → BM25 retrieval.
+4. Chat injects passages; model returns JSON `{ answer, citations, unsupported }`.
+5. Citations are filtered to retrieved document IDs only. `grounded` is true only when at least one allowlisted citation exists — never merely because KB mode is on.
 
-### Session storage (Vercel-compatible, free)
+### Session persistence
 
-- HttpOnly cookie `resolve_ai_session`.
-- In-process `Map` on `globalThis` with TTL.
-- **Limits**: cold starts / multi-instance routing can drop memory; UI re-seeds Forma demo docs via `GET /api/documents?seed=1`. Suitable for a public demo, not durable multi-tenant storage.
-- Future: swap `Retriever` + store for embeddings + Supabase pgvector without changing UI contracts.
+| Mode | When | Behavior |
+| --- | --- | --- |
+| **Supabase** | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set | Documents/chunks/rate counters in Postgres; `expires_at` TTL per session |
+| **Memory fallback** | Credentials missing | In-process `Map` (fine for local/dev; not multi-instance safe) |
+
+Schema: [`supabase/schema.sql`](../supabase/schema.sql). Retrieval still uses the BM25 `Retriever` abstraction after loading session chunks.
 
 ## Integrations
 
-- **Outbound Webhook**: functional, SSRF-checked `POST` with optional HMAC signature (`X-Resolve-Signature`). Suitable for n8n.
-- Provider cards: status from `/api/health` (`available` vs `configured`).
-- Slack / decorative n8n card: explicitly `simulated`.
+- **Outbound Webhook**: only server `WEBHOOK_URL` (HTTPS). Visitor-supplied destinations are disabled in public demo mode. Delivery is awaited (and also passed to Vercel `waitUntil` when available).
+- Provider cards: status from `/api/health`.
+- Slack / decorative n8n card: explicitly **simulated**.
 
 ## Public demo protections
 
-- In-memory rate limiting (per instance)
-- Zod request validation + size clamps
-- Output token cap + request timeout
-- Provider/model allowlists
-- SSRF protection for webhooks
-- Normalized provider errors (quota, auth, rate limit) — **no silent simulation fallback**
+- IP rate limit (independent of session cookie) + per-session window + global daily budget
+- Shared counters via Supabase when configured; otherwise memory fallback
+- Zod validation, per-message + aggregate input budgets, output token cap
+- Request timeout remains active through SSE body consumption; embedded SSE errors are surfaced
+- Paid-model gate (`ALLOW_PAID_MODELS`)
+- SSRF + HTTPS-only webhook destination
+- **No silent simulation fallback** on inference failure
+
+## Honest demo labels
+
+- Overview metrics: mock analytics
+- Conversations inbox: sample portfolio transcripts
+- Unsupported integrations: simulated
+
+## Operational limitations
+
+- Without Supabase, session RAG and rate limits are instance-local.
+- Supabase free tier has fair-use quotas; run the SQL schema once per project.
+- Daily request budget is a soft public-demo guard, not billing.
+- Live provider quality depends on free-model availability/rate limits at OpenRouter.
 
 ## Shared foundation for Extract AI / Qualify AI
 
-Reuse as-is: `lib/ai`, `lib/rag` interfaces, `lib/security`, `lib/integrations/webhook`.  
-Keep product prompts, citation UX, and seed corpora in per-app `lib/<product>/` modules.
+Reuse: `lib/ai`, `lib/rag` (including persistence adapters), `lib/security`, webhook helper.  
+Keep product prompts, citation UX, and seed corpora in per-app modules.
